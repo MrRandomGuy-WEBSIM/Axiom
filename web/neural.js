@@ -93,16 +93,16 @@ function trainBpe(text, mergeLimit = 300) {
   return {merges, vocabulary: [PAD, UNK, EOS, ...learnedTokens]};
 }
 
-function encodeText(text) {
+function encodeText(text, includeFinalEos = true) {
   const ids = [];
   const lines = text.toLowerCase().replace(/\r/g, "").split("\n");
-  for (const line of lines) {
-    for (const word of splitWords(line)) {
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+    for (const word of splitWords(lines[lineIndex])) {
       for (const token of mergeWord(word, bpeMerges)) {
         ids.push(tokenToId.has(token) ? tokenToId.get(token) : tokenToId.get(UNK));
       }
     }
-    ids.push(tokenToId.get(EOS));
+    if (lineIndex < lines.length - 1 || includeFinalEos) ids.push(tokenToId.get(EOS));
   }
   return ids;
 }
@@ -431,7 +431,7 @@ function sampleToken(probabilities, temperature = 0.8, topK = 8) {
 
 async function generate(prompt) {
   if (!model) throw new Error("Train or load the Transformer before chatting.");
-  const context = encodeText(prompt).slice(-SEQ_LEN);
+  const context = encodeText(prompt, false).slice(-SEQ_LEN);
   const eosId = tokenToId.get(EOS);
   while (context.length < SEQ_LEN) context.unshift(tokenToId.get(PAD));
 
