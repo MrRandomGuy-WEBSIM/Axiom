@@ -1,82 +1,123 @@
-/* Axiom browser neural network — pure JavaScript + TensorFlow.js.
-   Character-level recurrent language model. Training data stays in this browser. */
-const SEQ_LEN = 48;
+/* Axiom browser neural network — word-token LSTM.
+   Training and generation run locally in this browser. */
+const SEQ_LEN = 24;
 const MAX_SAMPLES = 2400;
-const MODEL_KEY = "axiom-browser-model";
+const MODEL_KEY = "axiom-browser-model-v2";
+const VOCAB_KEY = "axiom-browser-vocab-v2";
+const PAD = "<pad>";
+const EOL = "<eol>";
+const UNK = "<unk>";
+
 let model = null;
-let alphabet = [];
-let charToId = new Map();
+let vocabulary = [];
+let tokenToId = new Map();
 let busy = false;
 
 const $ = (id) => document.getElementById(id);
 const status = (message) => { $("status").textContent = message; };
 
-function setVocabulary(chars) {
-  alphabet = chars;
-  charToId = new Map(chars.map((char, index) => [char, index]));
+function setVocabulary(tokens) {
+  vocabulary = tokens;
+  tokenToId = new Map(tokens.map((token, index) => [token, index]));
 }
-function encode(text) {
-  return Array.from(text, char => charToId.has(char) ? charToId.get(char) : charToId.get(" ") ?? 0);
+
+function tokenize(text) {
+  const prepared = text.toLowerCase().replace(/\r\n?/g, "\n").replace(/\n/g, ` ${EOL} `);
+  return prepared.match(/<eol>|[a-z0-9]+(?:['’][a-z]+)?|[^\s]/g) || [];
 }
-function decode(id) { return alphabet[id] ?? ""; }
+
+function encodeTokens(tokens) {
+  const unknownId = tokenToId.get(UNK);
+  return tokens.map(token => tokenToId.has(token) ? tokenToId.get(token) : unknownId);
+}
+
+function decodeTokens(ids) {
+  const words = ids.map(id => vocabulary[id] || "").filter(token => token && token !== PAD && token !== EOL);
+  let result = "";
+  for (const token of words) {
+    if (/^[.,!?;:%)}\]]$/.test(token)) result = result.replace(/\s+$/, "") + token;
+    else if (/^['’]$/.test(token)) result = result.replace(/\s+$/, "") + token;
+    else if (/^[(\[]$/.test(token)) result += (result && !result.endsWith(" ") ? " " : "") + token;
+    else result += (result && !result.endsWith(" ") ? " " : "") + token;
+  }
+  return result.trim();
+}
 
 function buildModel(vocabSize) {
   const net = tf.sequential();
-  net.add(tf.layers.embedding({inputDim: vocabSize, outputDim: 32, inputLength: SEQ_LEN}));
-  net.add(tf.layers.lstm({units: 48, returnSequences: true}));
+  net.add(tf.layers.embedding({inputDim: vocabSize, outputDim: 48, inputLength: SEQ_LEN}));
+  net.add(tf.layers.lstm({units: 64, returnSequences: true}));
   net.add(tf.layers.dense({units: vocabSize, activation: "softmax"}));
-  net.compile({optimizer: tf.train.adam(0.003), loss: "sparseCategoricalCrossentropy"});
+  net.compile({optimizer: tf.train.adam(0.002), loss: "sparseCategoricalCrossentropy"});
   return net;
 }
 
 function makeTrainingTensors(text) {
-  const ids = encode(text);
-  const count = Math.min(Math.floor((ids.length - SEQ_LEN - 1) / 3) + 1, MAX_SAMPLES);
-  if (count < 1) throw new Error("Add more conversation text. At least 50 characters are needed.");
+  const tokens = tokenize(text);
+  const ids = encodeTokens(tokens);
+  const possible = ids.length - SEQ_LEN;
+  const count = Math.min(possible, MAX_SAMPLES);
+  if (count < 1) throw new Error("Add more conversation examples. At least 25 words are needed.");
+
   const xs = new Int32Array(count * SEQ_LEN);
   const ys = new Int32Array(count * SEQ_LEN);
   const maxStart = ids.length - SEQ_LEN - 1;
+  const stride = maxStart / Math.max(1, count - 1);
+
   for (let sample = 0; sample < count; sample++) {
-    const start = Math.min(sample * 3, maxStart);
+    const start = Math.min(Math.round(sample * stride), maxStart);
     for (let step = 0; step < SEQ_LEN; step++) {
       xs[sample * SEQ_LEN + step] = ids[start + step];
       ys[sample * SEQ_LEN + step] = ids[start + step + 1];
     }
   }
+
   return {
     xs: tf.tensor2d(xs, [count, SEQ_LEN], "int32"),
     ys: tf.tensor2d(ys, [count, SEQ_LEN], "int32"),
-    count
+    count,
+    tokenCount: ids.length
   };
 }
 
 async function train() {
   if (busy) return;
   const text = $("training-data").value.trim();
-  if (text.length < 50) {
-    status("Add at least 50 characters of conversation examples first.");
+  if (text.length < 100) {
+    status("Add more conversation examples before training.");
     return;
   }
   if (!window.tf) {
     status("TensorFlow.js did not load. Check your connection and reload.");
     return;
   }
+
   busy = true;
   $("train-button").disabled = true;
   $("chat-send").disabled = true;
   $("training-progress").value = 0;
+  let tensors = null;
+
   try {
     await tf.ready();
-    const chars = Array.from(new Set(text + " ")).sort();
-    if (chars.length < 8) throw new Error("The training text needs more varied characters.");
-    setVocabulary(chars);
+    const rawTokens = tokenize(text);
+    const counts = new Map();
+    for (const token of rawTokens) counts.set(token, (counts.get(token) || 0) + 1);
+    const words = [...counts.keys()].filter(token => token !== PAD && token !== UNK);
+    setVocabulary([PAD, UNK, ...words]);
+    if (vocabulary.length < 12) throw new Error("The training text needs more varied words.");
+
+    tensors = makeTrainingTensors(text);
+    const nextModel = buildModel(vocabulary.length);
     if (model) model.dispose();
-    model = buildModel(alphabet.length);
-    const tensors = makeTrainingTensors(text);
-    status(`Training on ${tensors.count.toLocaleString()} character sequences…`);
-    const epochs = Math.max(1, Math.min(30, Number($("epochs").value) || 8));
+    model = nextModel;
+
+    status(`Training on ${tensors.count.toLocaleString()} word sequences · ${tensors.tokenCount.toLocaleString()} tokens…`);
+    const epochs = Math.max(1, Math.min(100, Number($("epochs").value) || 30));
     await model.fit(tensors.xs, tensors.ys, {
-      epochs, batchSize: 16, shuffle: true,
+      epochs,
+      batchSize: 16,
+      shuffle: true,
       callbacks: {
         onEpochEnd: async (epoch, logs) => {
           $("training-progress").value = (epoch + 1) / epochs * 100;
@@ -85,15 +126,19 @@ async function train() {
         }
       }
     });
-    tensors.xs.dispose(); tensors.ys.dispose();
+
     await model.save("indexeddb://" + MODEL_KEY);
-    localStorage.setItem("axiom-browser-vocab", JSON.stringify(alphabet));
+    localStorage.setItem(VOCAB_KEY, JSON.stringify(vocabulary));
     $("chat-send").disabled = false;
-    status("Training complete · model saved on this device");
-    addMessage("Training finished. I can now generate text from what I learned.", "system");
+    status("Training complete · word model saved on this device");
+    addMessage("Training finished. The word-based model is ready to chat.", "system");
   } catch (error) {
     status("Training error: " + error.message);
   } finally {
+    if (tensors) {
+      tensors.xs.dispose();
+      tensors.ys.dispose();
+    }
     busy = false;
     $("train-button").disabled = false;
   }
@@ -106,37 +151,36 @@ async function exportCheckpoint() {
   }
   try {
     status("Preparing checkpoint file…");
-    const saved = await model.save(tf.io.withSaveHandler(async artifacts => ({
-      modelArtifactsInfo: {
-        dateSaved: new Date(),
-        modelTopologyType: "JSON",
-        modelTopologyBytes: new TextEncoder().encode(JSON.stringify(artifacts.modelTopology)).length,
-        weightSpecsBytes: new TextEncoder().encode(JSON.stringify(artifacts.weightSpecs)).length,
-        weightDataBytes: artifacts.weightData.byteLength
-      },
-      modelTopology: artifacts.modelTopology,
-      weightSpecs: artifacts.weightSpecs,
-      weightData: Array.from(new Uint8Array(artifacts.weightData)),
-      format: "Axiom browser checkpoint",
-      version: 1,
-      vocabulary: alphabet
-    })));
+    let artifactsForExport = null;
+    await model.save(tf.io.withSaveHandler(async artifacts => {
+      artifactsForExport = artifacts;
+      return {
+        modelArtifactsInfo: {
+          dateSaved: new Date(),
+          modelTopologyType: "JSON",
+          modelTopologyBytes: new TextEncoder().encode(JSON.stringify(artifacts.modelTopology)).length,
+          weightSpecsBytes: new TextEncoder().encode(JSON.stringify(artifacts.weightSpecs)).length,
+          weightDataBytes: artifacts.weightData.byteLength
+        }
+      };
+    }));
+    if (!artifactsForExport) throw new Error("The model could not be serialised.");
     const checkpoint = {
-      format: "Axiom browser checkpoint",
-      version: 1,
-      modelTopology: saved.modelTopology,
-      weightSpecs: saved.weightSpecs,
-      weightData: saved.weightData,
-      vocabulary: saved.vocabulary
+      format: "Axiom word-model checkpoint",
+      version: 2,
+      modelTopology: artifactsForExport.modelTopology,
+      weightSpecs: artifactsForExport.weightSpecs,
+      weightData: Array.from(new Uint8Array(artifactsForExport.weightData)),
+      vocabulary
     };
     const blob = new Blob([JSON.stringify(checkpoint)], {type: "application/json"});
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = "axiom-checkpoint.json";
+    link.download = "axiom-word-checkpoint.json";
     link.click();
-    URL.revokeObjectURL(url);
-    status("Checkpoint exported as axiom-checkpoint.json");
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    status("Word-model checkpoint exported");
   } catch (error) {
     status("Checkpoint export failed: " + error.message);
   }
@@ -147,9 +191,10 @@ async function importCheckpoint(file) {
   try {
     status("Loading checkpoint…");
     const data = JSON.parse(await file.text());
-    if (data.format !== "Axiom browser checkpoint" || !Array.isArray(data.vocabulary) ||
-        !data.modelTopology || !Array.isArray(data.weightSpecs) || !Array.isArray(data.weightData)) {
-      throw new Error("That file is not a valid Axiom checkpoint.");
+    if (data.format !== "Axiom word-model checkpoint" || data.version !== 2 ||
+        !Array.isArray(data.vocabulary) || !data.modelTopology ||
+        !Array.isArray(data.weightSpecs) || !Array.isArray(data.weightData)) {
+      throw new Error("This is not a compatible Axiom word-model checkpoint. Train a new model or use a v2 checkpoint.");
     }
     const bytes = new Uint8Array(data.weightData);
     const loaded = await tf.loadLayersModel(tf.io.fromMemory({
@@ -161,10 +206,10 @@ async function importCheckpoint(file) {
     model = loaded;
     setVocabulary(data.vocabulary);
     await model.save("indexeddb://" + MODEL_KEY);
-    localStorage.setItem("axiom-browser-vocab", JSON.stringify(alphabet));
+    localStorage.setItem(VOCAB_KEY, JSON.stringify(vocabulary));
     $("chat-send").disabled = false;
-    status("Checkpoint loaded and saved in this browser");
-    addMessage("Checkpoint loaded. The saved model is ready to use.", "system");
+    status("Word-model checkpoint loaded and saved");
+    addMessage("Checkpoint loaded. The word model is ready to use.", "system");
   } catch (error) {
     status("Checkpoint import failed: " + error.message);
   } finally {
@@ -175,16 +220,15 @@ async function importCheckpoint(file) {
 async function loadSavedModel() {
   try {
     if (!window.tf) return;
-    const savedVocab = localStorage.getItem("axiom-browser-vocab");
-    if (!savedVocab) return;
-    const vocab = JSON.parse(savedVocab);
+    const savedVocabulary = localStorage.getItem(VOCAB_KEY);
+    if (!savedVocabulary) return;
     const loaded = await tf.loadLayersModel("indexeddb://" + MODEL_KEY);
     model = loaded;
-    setVocabulary(vocab);
+    setVocabulary(JSON.parse(savedVocabulary));
     $("chat-send").disabled = false;
-    status("Saved browser model loaded");
+    status("Saved word model loaded");
   } catch {
-    status("No saved model on this device · add data and train");
+    status("No saved word model on this device · train the new model");
   }
 }
 
@@ -198,29 +242,31 @@ function addMessage(text, role) {
   $("conversation").scrollTop = $("conversation").scrollHeight;
 }
 
-function softmaxSample(probabilities, temperature, topK = 5) {
+function sampleToken(probabilities, temperature = 0.75, topK = 5) {
   const ranked = probabilities
     .map((probability, id) => ({id, probability: Math.max(probability, 1e-9)}))
+    .filter(item => item.id !== tokenToId.get(PAD))
     .sort((a, b) => b.probability - a.probability)
     .slice(0, topK);
-  const adjusted = ranked.map(item => Math.pow(item.probability, 1 / temperature));
-  const total = adjusted.reduce((sum, value) => sum + value, 0);
+  const weights = ranked.map(item => Math.pow(item.probability, 1 / temperature));
+  const total = weights.reduce((sum, value) => sum + value, 0);
   let choice = Math.random() * total;
   for (let i = 0; i < ranked.length; i++) {
-    choice -= adjusted[i];
+    choice -= weights[i];
     if (choice <= 0) return ranked[i].id;
   }
   return ranked[ranked.length - 1].id;
 }
 
 async function generate(prompt) {
-  if (!model) throw new Error("Train or load a model first.");
-  const ids = encode(prompt);
-  const spaceId = charToId.get(" ") ?? 0;
-  const context = ids.slice(-SEQ_LEN);
-  while (context.length < SEQ_LEN) context.unshift(spaceId);
-  let result = "";
-  for (let i = 0; i < 240; i++) {
+  if (!model) throw new Error("Train or load a word model first.");
+  const promptTokens = tokenize(prompt);
+  const context = encodeTokens(promptTokens).slice(-SEQ_LEN);
+  const paddingId = tokenToId.get(EOL) ?? 0;
+  while (context.length < SEQ_LEN) context.unshift(paddingId);
+
+  const generated = [];
+  for (let step = 0; step < 60; step++) {
     const input = tf.tensor2d([context], [1, SEQ_LEN], "int32");
     const output = model.predict(input);
     let values;
@@ -230,15 +276,14 @@ async function generate(prompt) {
       input.dispose();
       output.dispose();
     }
-    const next = softmaxSample(values[0][SEQ_LEN - 1], 0.45, 5);
-    const char = decode(next);
-    result += char;
+    const next = sampleToken(values[0][SEQ_LEN - 1], 0.75, 5);
+    if (next === tokenToId.get(EOL)) break;
+    if (next === tokenToId.get(UNK)) continue;
+    generated.push(next);
     context.shift();
     context.push(next);
-    if (char === "\n" && result.length > 35) break;
-    if (result.length >= 240) break;
   }
-  return result.trim() || "I couldn't generate a reply.";
+  return decodeTokens(generated) || "I don't know how to answer that yet.";
 }
 
 async function sendMessage(event) {
@@ -247,7 +292,7 @@ async function sendMessage(event) {
   const prompt = field.value.trim();
   if (!prompt || busy) return;
   if (!model) {
-    addMessage("Train Axiom or load a checkpoint before chatting.", "system");
+    addMessage("Train Axiom or load a word-model checkpoint before chatting.", "system");
     return;
   }
   addMessage(prompt, "user");
@@ -275,7 +320,7 @@ $("training-text-file").addEventListener("change", event => {
   }
   const reader = new FileReader();
   reader.onload = () => {
-    $("training-data").value = String(reader.result || "").replace(/^\\uFEFF/, "");
+    $("training-data").value = String(reader.result || "").replace(/^\uFEFF/, "");
     status(`Loaded ${file.name} · ${$("training-data").value.length.toLocaleString()} characters`);
     event.target.value = "";
   };
@@ -289,6 +334,7 @@ $("save-checkpoint").addEventListener("click", exportCheckpoint);
 $("load-checkpoint").addEventListener("click", () => $("checkpoint-file").click());
 $("checkpoint-file").addEventListener("change", event => importCheckpoint(event.target.files[0]));
 $("chat-form").addEventListener("submit", sendMessage);
+
 async function loadStarterTraining() {
   try {
     if (!$("training-data").value.trim()) {
@@ -299,5 +345,6 @@ async function loadStarterTraining() {
     // The download link remains available if automatic loading is blocked.
   }
 }
+
 loadStarterTraining();
 loadSavedModel();
