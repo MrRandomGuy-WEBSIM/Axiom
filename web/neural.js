@@ -99,6 +99,79 @@ async function train() {
   }
 }
 
+async function exportCheckpoint() {
+  if (!model) {
+    status("Train or load a model before exporting a checkpoint.");
+    return;
+  }
+  try {
+    status("Preparing checkpoint file…");
+    const saved = await model.save(tf.io.withSaveHandler(async artifacts => ({
+      modelArtifactsInfo: {
+        dateSaved: new Date(),
+        modelTopologyType: "JSON",
+        modelTopologyBytes: new TextEncoder().encode(JSON.stringify(artifacts.modelTopology)).length,
+        weightSpecsBytes: new TextEncoder().encode(JSON.stringify(artifacts.weightSpecs)).length,
+        weightDataBytes: artifacts.weightData.byteLength
+      },
+      modelTopology: artifacts.modelTopology,
+      weightSpecs: artifacts.weightSpecs,
+      weightData: Array.from(new Uint8Array(artifacts.weightData)),
+      format: "Axiom browser checkpoint",
+      version: 1,
+      vocabulary: alphabet
+    })));
+    const checkpoint = {
+      format: "Axiom browser checkpoint",
+      version: 1,
+      modelTopology: saved.modelTopology,
+      weightSpecs: saved.weightSpecs,
+      weightData: saved.weightData,
+      vocabulary: saved.vocabulary
+    };
+    const blob = new Blob([JSON.stringify(checkpoint)], {type: "application/json"});
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "axiom-checkpoint.json";
+    link.click();
+    URL.revokeObjectURL(url);
+    status("Checkpoint exported as axiom-checkpoint.json");
+  } catch (error) {
+    status("Checkpoint export failed: " + error.message);
+  }
+}
+
+async function importCheckpoint(file) {
+  if (!file) return;
+  try {
+    status("Loading checkpoint…");
+    const data = JSON.parse(await file.text());
+    if (data.format !== "Axiom browser checkpoint" || !Array.isArray(data.vocabulary) ||
+        !data.modelTopology || !Array.isArray(data.weightSpecs) || !Array.isArray(data.weightData)) {
+      throw new Error("That file is not a valid Axiom checkpoint.");
+    }
+    const bytes = new Uint8Array(data.weightData);
+    const loaded = await tf.loadLayersModel(tf.io.fromMemory({
+      modelTopology: data.modelTopology,
+      weightSpecs: data.weightSpecs,
+      weightData: bytes.buffer
+    }));
+    if (model) model.dispose();
+    model = loaded;
+    setVocabulary(data.vocabulary);
+    await model.save("indexeddb://" + MODEL_KEY);
+    localStorage.setItem("axiom-browser-vocab", JSON.stringify(alphabet));
+    $("chat-send").disabled = false;
+    status("Checkpoint loaded and saved in this browser");
+    addMessage("Checkpoint loaded. The saved model is ready to use.", "system");
+  } catch (error) {
+    status("Checkpoint import failed: " + error.message);
+  } finally {
+    $("checkpoint-file").value = "";
+  }
+}
+
 async function loadSavedModel() {
   try {
     if (!window.tf) return;
@@ -178,5 +251,8 @@ async function sendMessage(event) {
 }
 
 $("train-button").addEventListener("click", train);
+$("save-checkpoint").addEventListener("click", exportCheckpoint);
+$("load-checkpoint").addEventListener("click", () => $("checkpoint-file").click());
+$("checkpoint-file").addEventListener("change", event => importCheckpoint(event.target.files[0]));
 $("chat-form").addEventListener("submit", sendMessage);
 loadSavedModel();
