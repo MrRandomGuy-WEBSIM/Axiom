@@ -255,4 +255,15 @@ $("save-checkpoint").addEventListener("click", exportCheckpoint);
 $("load-checkpoint").addEventListener("click", () => $("checkpoint-file").click());
 $("checkpoint-file").addEventListener("change", event => importCheckpoint(event.target.files[0]));
 $("chat-form").addEventListener("submit", sendMessage);
+async function loadStarterTraining() {
+  try {
+    if (!$("training-data").value.trim()) {
+      const response = await fetch("./training/axiom-conversations.txt");
+      if (response.ok) $("training-data").value = await response.text();
+    }
+  } catch {
+    // The download link remains available if automatic loading is blocked.
+  }
+}
+loadStarterTraining();
 loadSavedModel();
