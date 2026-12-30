@@ -251,6 +251,27 @@ async function sendMessage(event) {
 }
 
 $("train-button").addEventListener("click", train);
+$("load-training-text").addEventListener("click", () => $("training-text-file").click());
+$("training-text-file").addEventListener("change", event => {
+  const file = event.target.files && event.target.files[0];
+  if (!file) return;
+  if (!file.name.toLowerCase().endsWith(".txt") && file.type !== "text/plain") {
+    status("Please choose a plain-text .txt file.");
+    event.target.value = "";
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    $("training-data").value = String(reader.result || "").replace(/^\\uFEFF/, "");
+    status(`Loaded ${file.name} · ${$("training-data").value.length.toLocaleString()} characters`);
+    event.target.value = "";
+  };
+  reader.onerror = () => {
+    status("Could not read that text file. Try another .txt file.");
+    event.target.value = "";
+  };
+  reader.readAsText(file, "UTF-8");
+});
 $("save-checkpoint").addEventListener("click", exportCheckpoint);
 $("load-checkpoint").addEventListener("click", () => $("checkpoint-file").click());
 $("checkpoint-file").addEventListener("change", event => importCheckpoint(event.target.files[0]));
