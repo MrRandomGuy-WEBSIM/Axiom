@@ -133,7 +133,7 @@ function buildModel(vocabSize) {
   const sequence = tf.layers.gru({
     units: MODEL_DIM,
     returnSequences: true,
-    resetAfter: true,
+    resetAfter: false,
     activation: "tanh",
     recurrentActivation: "sigmoid",
     name: "conversation_gru"
