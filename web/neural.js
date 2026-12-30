@@ -209,7 +209,7 @@ async function train() {
     if (model) model.dispose();
     model = nextModel;
 
-    status(\`Training GRU on \${tensors.count.toLocaleString()} sequences · \${tensors.tokenCount.toLocaleString()} tokens…\`);
+    status(`Training GRU on ${tensors.count.toLocaleString()} sequences · ${tensors.tokenCount.toLocaleString()} tokens…`);
     const epochs = Math.max(1, Math.min(100, Number($("epochs").value) || 30));
     await model.fit(tensors.xs, tensors.ys, {
       epochs,
@@ -218,7 +218,7 @@ async function train() {
       callbacks: {
         onEpochEnd: async (epoch, logs) => {
           $("training-progress").value = (epoch + 1) / epochs * 100;
-          status(\`Epoch \${epoch + 1}/\${epochs} · loss \${Number(logs.loss).toFixed(4)}\`);
+          status(`Epoch ${epoch + 1}/${epochs} · loss ${Number(logs.loss).toFixed(4)}`);
           await tf.nextFrame();
         }
       }
@@ -416,7 +416,7 @@ $("training-text-file").addEventListener("change", event => {
   const reader = new FileReader();
   reader.onload = () => {
     $("training-data").value = String(reader.result || "").replace(/^\uFEFF/, "");
-    status(\`Loaded \${file.name} · \${$("training-data").value.length.toLocaleString()} characters\`);
+    status(`Loaded ${file.name} · ${$("training-data").value.length.toLocaleString()} characters`);
     event.target.value = "";
   };
   reader.onerror = () => {
