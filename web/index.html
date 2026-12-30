@@ -4,24 +4,25 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Axiom</title>
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="./style.css">
 </head>
 <body>
   <main class="shell">
     <header class="topbar">
       <div class="mark">A</div>
-      <div><h1>Axiom</h1><p>Local neural language model</p></div>
-      <span id="status" class="status">Checking model…</span>
+      <div><h1>Axiom</h1><p>Neural language model</p></div>
+      <span id="status" class="status">Connecting…</span>
     </header>
     <section id="conversation" class="conversation" aria-live="polite">
-      <div class="welcome"><h2>Start a conversation</h2><p>Messages are processed by the Axiom model running locally on this computer.</p></div>
+      <div class="welcome"><h2>Start a conversation</h2><p>Send a message to the Axiom model.</p></div>
     </section>
     <form id="chat-form" class="composer">
       <textarea id="message" rows="2" placeholder="Message Axiom…" required></textarea>
       <button id="send" type="submit">Send</button>
     </form>
-    <footer>Runs locally · No cloud AI connection</footer>
+    <footer>Hosted with GitHub Pages</footer>
   </main>
-  <script src="/app.js"></script>
+  <script src="./config.js"></script>
+  <script src="./app.js"></script>
 </body>
 </html>
