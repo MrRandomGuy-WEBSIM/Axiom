@@ -1,4 +1,4 @@
-/* Axiom — small GPT-2-style decoder-only Transformer.
+/* Axiom — small GPT-2-style decoder-only GRU.
    Trained from scratch and stored locally in this browser. */
 const SEQ_LEN = 64;
 const MAX_SAMPLES = 3000;
@@ -124,106 +124,34 @@ function decodeTokens(ids) {
     .trim();
 }
 
-class PositionEmbedding extends tf.layers.Layer {
-  constructor(config = {}) {
-    super(config);
-    this.sequenceLength = config.sequenceLength || SEQ_LEN;
-    this.modelDim = config.modelDim || MODEL_DIM;
-  }
-  build() {
-    this.positionWeights = this.addWeight(
-      "position_embeddings",
-      [this.sequenceLength, this.modelDim],
-      "float32",
-      tf.initializers.randomNormal({stddev: 0.02})
-    );
-    this.built = true;
-  }
-  call(inputs) {
-    return tf.add(inputs, tf.expandDims(this.positionWeights.read(), 0));
-  }
-  computeOutputShape(inputShape) { return inputShape; }
-  getConfig() {
-    return {...super.getConfig(), sequenceLength: this.sequenceLength, modelDim: this.modelDim};
-  }
-}
-PositionEmbedding.className = "AxiomPositionEmbedding";
-tf.serialization.registerClass(PositionEmbedding);
-
-class CausalSelfAttention extends tf.layers.Layer {
-  constructor(config = {}) {
-    super(config);
-    this.modelDim = config.modelDim || MODEL_DIM;
-    this.numHeads = config.numHeads || NUM_HEADS;
-    this.sequenceLength = config.sequenceLength || SEQ_LEN;
-    if (this.modelDim % this.numHeads !== 0) throw new Error("Model dimension must divide evenly into attention heads.");
-    this.headDim = this.modelDim / this.numHeads;
-  }
-  build() {
-    this.qkvKernel = this.addWeight("qkv_kernel", [this.modelDim, this.modelDim * 3], "float32", tf.initializers.glorotUniform());
-    this.qkvBias = this.addWeight("qkv_bias", [this.modelDim * 3], "float32", tf.initializers.zeros());
-    this.outputKernel = this.addWeight("output_kernel", [this.modelDim, this.modelDim], "float32", tf.initializers.glorotUniform());
-    this.outputBias = this.addWeight("output_bias", [this.modelDim], "float32", tf.initializers.zeros());
-    this.built = true;
-  }
-  call(inputs) {
-    const qkv = tf.add(tf.matMul(inputs, this.qkvKernel.read()), this.qkvBias.read());
-    const [query, key, value] = tf.split(qkv, 3, -1);
-    const splitHeads = tensor => tf.transpose(
-      tf.reshape(tensor, [-1, this.sequenceLength, this.numHeads, this.headDim]),
-      [0, 2, 1, 3]
-    );
-    const q = splitHeads(query);
-    const k = splitHeads(key);
-    const v = splitHeads(value);
-
-    let scores = tf.div(
-      tf.matMul(q, k, false, true),
-      Math.sqrt(this.headDim)
-    );
-    const positions = tf.range(0, this.sequenceLength, 1, "int32");
-    const causalMask = tf.expandDims(
-      tf.lessEqual(tf.expandDims(positions, 0), tf.expandDims(positions, 1)),
-      0
-    );
-    const mask = tf.expandDims(causalMask, 0);
-    scores = tf.where(mask, scores, tf.fill(scores.shape, -1e9));
-
-    const attention = tf.softmax(scores, -1);
-    const combined = tf.reshape(
-      tf.transpose(tf.matMul(attention, v), [0, 2, 1, 3]),
-      [-1, this.sequenceLength, this.modelDim]
-    );
-    return tf.add(tf.matMul(combined, this.outputKernel.read()), this.outputBias.read());
-  }
-  computeOutputShape(inputShape) { return inputShape; }
-  getConfig() {
-    return {...super.getConfig(), modelDim: this.modelDim, numHeads: this.numHeads, sequenceLength: this.sequenceLength};
-  }
-}
-CausalSelfAttention.className = "AxiomCausalSelfAttention";
-tf.serialization.registerClass(CausalSelfAttention);
-
 function buildModel(vocabSize) {
   const input = tf.input({shape: [SEQ_LEN], dtype: "int32", name: "token_ids"});
-  let x = tf.layers.embedding({inputDim: vocabSize, outputDim: MODEL_DIM, name: "token_embeddings"}).apply(input);
-  x = new PositionEmbedding({name: "position_embeddings"}).apply(x);
+  const embedded = tf.layers.embedding({
+    inputDim: vocabSize,
+    outputDim: MODEL_DIM,
+    name: "token_embeddings"
+  }).apply(input);
 
-  for (let block = 0; block < NUM_BLOCKS; block++) {
-    const attentionInput = tf.layers.layerNormalization({epsilon: 1e-5, name: "attention_norm_" + block}).apply(x);
-    const attentionOutput = new CausalSelfAttention({name: "causal_attention_" + block}).apply(attentionInput);
-    x = tf.layers.add({name: "attention_residual_" + block}).apply([x, attentionOutput]);
+  const sequence = tf.layers.gru({
+    units: MODEL_DIM,
+    returnSequences: true,
+    resetAfter: true,
+    activation: "tanh",
+    recurrentActivation: "sigmoid",
+    name: "conversation_gru"
+  }).apply(embedded);
 
-    const feedForwardInput = tf.layers.layerNormalization({epsilon: 1e-5, name: "feed_forward_norm_" + block}).apply(x);
-    let feedForward = tf.layers.dense({units: MODEL_DIM * 4, activation: "relu", name: "feed_forward_expand_" + block}).apply(feedForwardInput);
-    feedForward = tf.layers.dense({units: MODEL_DIM, name: "feed_forward_project_" + block}).apply(feedForward);
-    x = tf.layers.add({name: "feed_forward_residual_" + block}).apply([x, feedForward]);
-  }
+  const output = tf.layers.dense({
+    units: vocabSize,
+    activation: "softmax",
+    name: "next_token"
+  }).apply(sequence);
 
-  x = tf.layers.layerNormalization({epsilon: 1e-5, name: "final_norm"}).apply(x);
-  const output = tf.layers.dense({units: vocabSize, activation: "softmax", name: "next_token"}).apply(x);
   const net = tf.model({inputs: input, outputs: output});
-  net.compile({optimizer: tf.train.adam(0.0005), loss: "sparseCategoricalCrossentropy"});
+  net.compile({
+    optimizer: tf.train.adam(0.001),
+    loss: "sparseCategoricalCrossentropy"
+  });
   return net;
 }
 
@@ -283,7 +211,7 @@ async function train() {
     if (model) model.dispose();
     model = nextModel;
 
-    status(\`Training Transformer on \${tensors.count.toLocaleString()} sequences · \${tensors.tokenCount.toLocaleString()} tokens…\`);
+    status(\`Training GRU on \${tensors.count.toLocaleString()} sequences · \${tensors.tokenCount.toLocaleString()} tokens…\`);
     const epochs = Math.max(1, Math.min(100, Number($("epochs").value) || 30));
     await model.fit(tensors.xs, tensors.ys, {
       epochs,
@@ -301,8 +229,8 @@ async function train() {
     await model.save("indexeddb://" + MODEL_KEY);
     localStorage.setItem(VOCAB_KEY, JSON.stringify({vocabulary, bpeMerges}));
     $("chat-send").disabled = false;
-    status("Training complete · GPT-style Transformer saved on this device");
-    addMessage("Training finished. The Transformer is ready to chat.", "system");
+    status("Training complete · GRU GRU saved on this device");
+    addMessage("Training finished. The GRU is ready to chat.", "system");
   } catch (error) {
     status("Training error: " + error.message);
   } finally {
@@ -321,7 +249,7 @@ async function exportCheckpoint() {
     return;
   }
   try {
-    status("Preparing Transformer checkpoint…");
+    status("Preparing GRU checkpoint…");
     let artifacts = null;
     await model.save(tf.io.withSaveHandler(async saved => {
       artifacts = saved;
@@ -336,8 +264,8 @@ async function exportCheckpoint() {
     if (!artifacts) throw new Error("Could not serialise the model.");
     const tokenizer = JSON.parse(localStorage.getItem(VOCAB_KEY) || "{}");
     const checkpoint = {
-      format: "Axiom GPT-style Transformer checkpoint",
-      version: 3,
+      format: "Axiom GRU GRU checkpoint",
+      version: 4,
       modelTopology: artifacts.modelTopology,
       weightSpecs: artifacts.weightSpecs,
       weightData: Array.from(new Uint8Array(artifacts.weightData)),
@@ -348,10 +276,10 @@ async function exportCheckpoint() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = "axiom-transformer-checkpoint.json";
+    link.download = "axiom-gru-checkpoint.json";
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    status("Transformer checkpoint exported");
+    status("GRU checkpoint exported");
   } catch (error) {
     status("Checkpoint export failed: " + error.message);
   }
@@ -360,12 +288,12 @@ async function exportCheckpoint() {
 async function importCheckpoint(file) {
   if (!file) return;
   try {
-    status("Loading Transformer checkpoint…");
+    status("Loading GRU checkpoint…");
     const data = JSON.parse(await file.text());
-    if (data.format !== "Axiom GPT-style Transformer checkpoint" || data.version !== 3 ||
+    if (data.format !== "Axiom GRU GRU checkpoint" || data.version !== 4 ||
         !Array.isArray(data.vocabulary) || !Array.isArray(data.bpeMerges) ||
         !data.modelTopology || !Array.isArray(data.weightSpecs) || !Array.isArray(data.weightData)) {
-      throw new Error("This is not a compatible Transformer checkpoint. Train Axiom again or use a v3 checkpoint.");
+      throw new Error("This is not a compatible GRU checkpoint. Train Axiom again or use a v4 checkpoint.");
     }
     const loaded = await tf.loadLayersModel(tf.io.fromMemory({
       modelTopology: data.modelTopology,
@@ -378,8 +306,8 @@ async function importCheckpoint(file) {
     localStorage.setItem(VOCAB_KEY, JSON.stringify({vocabulary, bpeMerges}));
     await model.save("indexeddb://" + MODEL_KEY);
     $("chat-send").disabled = false;
-    status("Transformer checkpoint loaded and saved");
-    addMessage("Checkpoint loaded. The Transformer is ready to use.", "system");
+    status("GRU checkpoint loaded and saved");
+    addMessage("Checkpoint loaded. The GRU is ready to use.", "system");
   } catch (error) {
     status("Checkpoint import failed: " + error.message);
   } finally {
@@ -397,9 +325,9 @@ async function loadSavedModel() {
     model = loaded;
     setTokenizer(tokenizer.vocabulary, tokenizer.bpeMerges);
     $("chat-send").disabled = false;
-    status("Saved GPT-style Transformer loaded");
+    status("Saved GRU GRU loaded");
   } catch {
-    status("No saved Transformer on this device · train the new model");
+    status("No saved GRU on this device · train the new model");
   }
 }
 
@@ -430,7 +358,7 @@ function sampleToken(probabilities, temperature = 0.8, topK = 8) {
 }
 
 async function generate(prompt) {
-  if (!model) throw new Error("Train or load the Transformer before chatting.");
+  if (!model) throw new Error("Train or load the GRU before chatting.");
   const context = encodeText(prompt, false).slice(-SEQ_LEN);
   const eosId = tokenToId.get(EOS);
   while (context.length < SEQ_LEN) context.unshift(tokenToId.get(PAD));
@@ -461,7 +389,7 @@ async function sendMessage(event) {
   const prompt = field.value.trim();
   if (!prompt || busy) return;
   if (!model) {
-    addMessage("Train Axiom or load a Transformer checkpoint before chatting.", "system");
+    addMessage("Train Axiom or load a GRU checkpoint before chatting.", "system");
     return;
   }
   addMessage(prompt, "user");
