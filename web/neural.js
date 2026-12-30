@@ -1,69 +1,242 @@
-/* Axiom browser neural network — word-token LSTM.
-   Training and generation run locally in this browser. */
-const SEQ_LEN = 24;
-const MAX_SAMPLES = 2400;
-const MODEL_KEY = "axiom-browser-model-v2";
-const VOCAB_KEY = "axiom-browser-vocab-v2";
+/* Axiom — small GPT-2-style decoder-only Transformer.
+   Trained from scratch and stored locally in this browser. */
+const SEQ_LEN = 64;
+const MAX_SAMPLES = 3000;
+const MODEL_DIM = 64;
+const NUM_HEADS = 4;
+const NUM_BLOCKS = 2;
+const MODEL_KEY = "axiom-gpt-transformer-v3";
+const VOCAB_KEY = "axiom-gpt-tokenizer-v3";
+
 const PAD = "<pad>";
-const EOL = "<eol>";
 const UNK = "<unk>";
+const EOS = "<eos>";
 
 let model = null;
 let vocabulary = [];
 let tokenToId = new Map();
+let bpeMerges = [];
 let busy = false;
 
-const $ = (id) => document.getElementById(id);
-const status = (message) => { $("status").textContent = message; };
+const $ = id => document.getElementById(id);
+const status = message => { $("status").textContent = message; };
 
-function setVocabulary(tokens) {
+function setTokenizer(tokens, merges) {
   vocabulary = tokens;
+  bpeMerges = merges;
   tokenToId = new Map(tokens.map((token, index) => [token, index]));
 }
 
-function tokenize(text) {
-  const prepared = text.toLowerCase().replace(/\r\n?/g, "\n").replace(/\n/g, ` ${EOL} `);
-  return prepared.match(/<eol>|[a-z0-9]+(?:['’][a-z]+)?|[^\s]/g) || [];
+function splitWords(text) {
+  return text.toLowerCase().match(/[a-z0-9]+(?:['’][a-z]+)?|[^\s]/g) || [];
 }
 
-function encodeTokens(tokens) {
-  const unknownId = tokenToId.get(UNK);
-  return tokens.map(token => tokenToId.has(token) ? tokenToId.get(token) : unknownId);
+function mergeWord(word, merges) {
+  let pieces = [...word, "</w>"];
+  for (const [left, right] of merges) {
+    const merged = [];
+    for (let i = 0; i < pieces.length; i++) {
+      if (i < pieces.length - 1 && pieces[i] === left && pieces[i + 1] === right) {
+        merged.push(left + right);
+        i++;
+      } else {
+        merged.push(pieces[i]);
+      }
+    }
+    pieces = merged;
+  }
+  return pieces;
+}
+
+function trainBpe(text, mergeLimit = 300) {
+  const words = splitWords(text);
+  const sequences = words.map(word => [...word, "</w>"]);
+  const merges = [];
+
+  for (let round = 0; round < mergeLimit; round++) {
+    const pairCounts = new Map();
+    for (const sequence of sequences) {
+      for (let i = 0; i < sequence.length - 1; i++) {
+        const key = JSON.stringify([sequence[i], sequence[i + 1]]);
+        pairCounts.set(key, (pairCounts.get(key) || 0) + 1);
+      }
+    }
+    let bestPair = null;
+    let bestCount = 1;
+    for (const [key, count] of pairCounts) {
+      if (count > bestCount) {
+        bestCount = count;
+        bestPair = JSON.parse(key);
+      }
+    }
+    if (!bestPair) break;
+
+    const [left, right] = bestPair;
+    for (let s = 0; s < sequences.length; s++) {
+      const sequence = sequences[s];
+      const merged = [];
+      for (let i = 0; i < sequence.length; i++) {
+        if (i < sequence.length - 1 && sequence[i] === left && sequence[i + 1] === right) {
+          merged.push(left + right);
+          i++;
+        } else {
+          merged.push(sequence[i]);
+        }
+      }
+      sequences[s] = merged;
+    }
+    merges.push(bestPair);
+  }
+
+  const learnedTokens = new Set();
+  for (const sequence of sequences) for (const token of sequence) learnedTokens.add(token);
+  return {merges, vocabulary: [PAD, UNK, EOS, ...learnedTokens]};
+}
+
+function encodeText(text) {
+  const ids = [];
+  const lines = text.toLowerCase().replace(/\r/g, "").split("\n");
+  for (const line of lines) {
+    for (const word of splitWords(line)) {
+      for (const token of mergeWord(word, bpeMerges)) {
+        ids.push(tokenToId.has(token) ? tokenToId.get(token) : tokenToId.get(UNK));
+      }
+    }
+    ids.push(tokenToId.get(EOS));
+  }
+  return ids;
 }
 
 function decodeTokens(ids) {
-  const words = ids.map(id => vocabulary[id] || "").filter(token => token && token !== PAD && token !== EOL);
-  let result = "";
-  for (const token of words) {
-    if (/^[.,!?;:%)}\]]$/.test(token)) result = result.replace(/\s+$/, "") + token;
-    else if (/^['’]$/.test(token)) result = result.replace(/\s+$/, "") + token;
-    else if (/^[(\[]$/.test(token)) result += (result && !result.endsWith(" ") ? " " : "") + token;
-    else result += (result && !result.endsWith(" ") ? " " : "") + token;
+  let text = "";
+  for (const id of ids) {
+    const token = vocabulary[id];
+    if (!token || token === PAD || token === UNK) continue;
+    if (token === EOS) break;
+    if (token.endsWith("</w>")) text += token.slice(0, -4) + " ";
+    else text += token;
   }
-  return result.trim();
+  return text
+    .replace(/\s+([.,!?;:%)\]])/g, "$1")
+    .replace(/([(\\[])\s+/g, "$1")
+    .replace(/\s+(['’])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .trim();
 }
 
+class PositionEmbedding extends tf.layers.Layer {
+  constructor(config = {}) {
+    super(config);
+    this.sequenceLength = config.sequenceLength || SEQ_LEN;
+    this.modelDim = config.modelDim || MODEL_DIM;
+  }
+  build() {
+    this.positionWeights = this.addWeight(
+      "position_embeddings",
+      [this.sequenceLength, this.modelDim],
+      "float32",
+      tf.initializers.randomNormal({stddev: 0.02})
+    );
+    this.built = true;
+  }
+  call(inputs) {
+    return tf.add(inputs, tf.expandDims(this.positionWeights.read(), 0));
+  }
+  computeOutputShape(inputShape) { return inputShape; }
+  getConfig() {
+    return {...super.getConfig(), sequenceLength: this.sequenceLength, modelDim: this.modelDim};
+  }
+}
+PositionEmbedding.className = "AxiomPositionEmbedding";
+tf.serialization.registerClass(PositionEmbedding);
+
+class CausalSelfAttention extends tf.layers.Layer {
+  constructor(config = {}) {
+    super(config);
+    this.modelDim = config.modelDim || MODEL_DIM;
+    this.numHeads = config.numHeads || NUM_HEADS;
+    this.sequenceLength = config.sequenceLength || SEQ_LEN;
+    if (this.modelDim % this.numHeads !== 0) throw new Error("Model dimension must divide evenly into attention heads.");
+    this.headDim = this.modelDim / this.numHeads;
+  }
+  build() {
+    this.qkvKernel = this.addWeight("qkv_kernel", [this.modelDim, this.modelDim * 3], "float32", tf.initializers.glorotUniform());
+    this.qkvBias = this.addWeight("qkv_bias", [this.modelDim * 3], "float32", tf.initializers.zeros());
+    this.outputKernel = this.addWeight("output_kernel", [this.modelDim, this.modelDim], "float32", tf.initializers.glorotUniform());
+    this.outputBias = this.addWeight("output_bias", [this.modelDim], "float32", tf.initializers.zeros());
+    this.built = true;
+  }
+  call(inputs) {
+    const qkv = tf.add(tf.matMul(inputs, this.qkvKernel.read()), this.qkvBias.read());
+    const [query, key, value] = tf.split(qkv, 3, -1);
+    const splitHeads = tensor => tf.transpose(
+      tf.reshape(tensor, [-1, this.sequenceLength, this.numHeads, this.headDim]),
+      [0, 2, 1, 3]
+    );
+    const q = splitHeads(query);
+    const k = splitHeads(key);
+    const v = splitHeads(value);
+
+    let scores = tf.div(
+      tf.matMul(q, k, false, true),
+      Math.sqrt(this.headDim)
+    );
+    const positions = tf.range(0, this.sequenceLength, 1, "int32");
+    const causalMask = tf.expandDims(
+      tf.lessEqual(tf.expandDims(positions, 0), tf.expandDims(positions, 1)),
+      0
+    );
+    const mask = tf.expandDims(causalMask, 0);
+    scores = tf.where(mask, scores, tf.fill(scores.shape, -1e9));
+
+    const attention = tf.softmax(scores, -1);
+    const combined = tf.reshape(
+      tf.transpose(tf.matMul(attention, v), [0, 2, 1, 3]),
+      [-1, this.sequenceLength, this.modelDim]
+    );
+    return tf.add(tf.matMul(combined, this.outputKernel.read()), this.outputBias.read());
+  }
+  computeOutputShape(inputShape) { return inputShape; }
+  getConfig() {
+    return {...super.getConfig(), modelDim: this.modelDim, numHeads: this.numHeads, sequenceLength: this.sequenceLength};
+  }
+}
+CausalSelfAttention.className = "AxiomCausalSelfAttention";
+tf.serialization.registerClass(CausalSelfAttention);
+
 function buildModel(vocabSize) {
-  const net = tf.sequential();
-  net.add(tf.layers.embedding({inputDim: vocabSize, outputDim: 48, inputLength: SEQ_LEN}));
-  net.add(tf.layers.lstm({units: 64, returnSequences: true}));
-  net.add(tf.layers.dense({units: vocabSize, activation: "softmax"}));
-  net.compile({optimizer: tf.train.adam(0.002), loss: "sparseCategoricalCrossentropy"});
+  const input = tf.input({shape: [SEQ_LEN], dtype: "int32", name: "token_ids"});
+  let x = tf.layers.embedding({inputDim: vocabSize, outputDim: MODEL_DIM, name: "token_embeddings"}).apply(input);
+  x = new PositionEmbedding({name: "position_embeddings"}).apply(x);
+
+  for (let block = 0; block < NUM_BLOCKS; block++) {
+    const attentionInput = tf.layers.layerNormalization({epsilon: 1e-5, name: "attention_norm_" + block}).apply(x);
+    const attentionOutput = new CausalSelfAttention({name: "causal_attention_" + block}).apply(attentionInput);
+    x = tf.layers.add({name: "attention_residual_" + block}).apply([x, attentionOutput]);
+
+    const feedForwardInput = tf.layers.layerNormalization({epsilon: 1e-5, name: "feed_forward_norm_" + block}).apply(x);
+    let feedForward = tf.layers.dense({units: MODEL_DIM * 4, activation: "relu", name: "feed_forward_expand_" + block}).apply(feedForwardInput);
+    feedForward = tf.layers.dense({units: MODEL_DIM, name: "feed_forward_project_" + block}).apply(feedForward);
+    x = tf.layers.add({name: "feed_forward_residual_" + block}).apply([x, feedForward]);
+  }
+
+  x = tf.layers.layerNormalization({epsilon: 1e-5, name: "final_norm"}).apply(x);
+  const output = tf.layers.dense({units: vocabSize, activation: "softmax", name: "next_token"}).apply(x);
+  const net = tf.model({inputs: input, outputs: output});
+  net.compile({optimizer: tf.train.adam(0.0005), loss: "sparseCategoricalCrossentropy"});
   return net;
 }
 
 function makeTrainingTensors(text) {
-  const tokens = tokenize(text);
-  const ids = encodeTokens(tokens);
+  const ids = encodeText(text);
   const possible = ids.length - SEQ_LEN;
   const count = Math.min(possible, MAX_SAMPLES);
-  if (count < 1) throw new Error("Add more conversation examples. At least 25 words are needed.");
+  if (count < 1) throw new Error("Add more conversation text. At least 65 tokens are needed.");
 
   const xs = new Int32Array(count * SEQ_LEN);
   const ys = new Int32Array(count * SEQ_LEN);
   const maxStart = ids.length - SEQ_LEN - 1;
   const stride = maxStart / Math.max(1, count - 1);
-
   for (let sample = 0; sample < count; sample++) {
     const start = Math.min(Math.round(sample * stride), maxStart);
     for (let step = 0; step < SEQ_LEN; step++) {
@@ -71,7 +244,6 @@ function makeTrainingTensors(text) {
       ys[sample * SEQ_LEN + step] = ids[start + step + 1];
     }
   }
-
   return {
     xs: tf.tensor2d(xs, [count, SEQ_LEN], "int32"),
     ys: tf.tensor2d(ys, [count, SEQ_LEN], "int32"),
@@ -100,19 +272,18 @@ async function train() {
 
   try {
     await tf.ready();
-    const rawTokens = tokenize(text);
-    const counts = new Map();
-    for (const token of rawTokens) counts.set(token, (counts.get(token) || 0) + 1);
-    const words = [...counts.keys()].filter(token => token !== PAD && token !== UNK);
-    setVocabulary([PAD, UNK, ...words]);
-    if (vocabulary.length < 12) throw new Error("The training text needs more varied words.");
+    status("Building Axiom's subword vocabulary…");
+    await tf.nextFrame();
+    const learned = trainBpe(text);
+    setTokenizer(learned.vocabulary, learned.merges);
+    if (vocabulary.length < 12) throw new Error("The training text needs more varied words and characters.");
 
     tensors = makeTrainingTensors(text);
     const nextModel = buildModel(vocabulary.length);
     if (model) model.dispose();
     model = nextModel;
 
-    status(`Training on ${tensors.count.toLocaleString()} word sequences · ${tensors.tokenCount.toLocaleString()} tokens…`);
+    status(\`Training Transformer on \${tensors.count.toLocaleString()} sequences · \${tensors.tokenCount.toLocaleString()} tokens…\`);
     const epochs = Math.max(1, Math.min(100, Number($("epochs").value) || 30));
     await model.fit(tensors.xs, tensors.ys, {
       epochs,
@@ -121,17 +292,17 @@ async function train() {
       callbacks: {
         onEpochEnd: async (epoch, logs) => {
           $("training-progress").value = (epoch + 1) / epochs * 100;
-          status(`Epoch ${epoch + 1}/${epochs} · loss ${Number(logs.loss).toFixed(4)}`);
+          status(\`Epoch \${epoch + 1}/\${epochs} · loss \${Number(logs.loss).toFixed(4)}\`);
           await tf.nextFrame();
         }
       }
     });
 
     await model.save("indexeddb://" + MODEL_KEY);
-    localStorage.setItem(VOCAB_KEY, JSON.stringify(vocabulary));
+    localStorage.setItem(VOCAB_KEY, JSON.stringify({vocabulary, bpeMerges}));
     $("chat-send").disabled = false;
-    status("Training complete · word model saved on this device");
-    addMessage("Training finished. The word-based model is ready to chat.", "system");
+    status("Training complete · GPT-style Transformer saved on this device");
+    addMessage("Training finished. The Transformer is ready to chat.", "system");
   } catch (error) {
     status("Training error: " + error.message);
   } finally {
@@ -150,37 +321,37 @@ async function exportCheckpoint() {
     return;
   }
   try {
-    status("Preparing checkpoint file…");
-    let artifactsForExport = null;
-    await model.save(tf.io.withSaveHandler(async artifacts => {
-      artifactsForExport = artifacts;
-      return {
-        modelArtifactsInfo: {
-          dateSaved: new Date(),
-          modelTopologyType: "JSON",
-          modelTopologyBytes: new TextEncoder().encode(JSON.stringify(artifacts.modelTopology)).length,
-          weightSpecsBytes: new TextEncoder().encode(JSON.stringify(artifacts.weightSpecs)).length,
-          weightDataBytes: artifacts.weightData.byteLength
-        }
-      };
+    status("Preparing Transformer checkpoint…");
+    let artifacts = null;
+    await model.save(tf.io.withSaveHandler(async saved => {
+      artifacts = saved;
+      return {modelArtifactsInfo: {
+        dateSaved: new Date(),
+        modelTopologyType: "JSON",
+        modelTopologyBytes: new TextEncoder().encode(JSON.stringify(saved.modelTopology)).length,
+        weightSpecsBytes: new TextEncoder().encode(JSON.stringify(saved.weightSpecs)).length,
+        weightDataBytes: saved.weightData.byteLength
+      }};
     }));
-    if (!artifactsForExport) throw new Error("The model could not be serialised.");
+    if (!artifacts) throw new Error("Could not serialise the model.");
+    const tokenizer = JSON.parse(localStorage.getItem(VOCAB_KEY) || "{}");
     const checkpoint = {
-      format: "Axiom word-model checkpoint",
-      version: 2,
-      modelTopology: artifactsForExport.modelTopology,
-      weightSpecs: artifactsForExport.weightSpecs,
-      weightData: Array.from(new Uint8Array(artifactsForExport.weightData)),
-      vocabulary
+      format: "Axiom GPT-style Transformer checkpoint",
+      version: 3,
+      modelTopology: artifacts.modelTopology,
+      weightSpecs: artifacts.weightSpecs,
+      weightData: Array.from(new Uint8Array(artifacts.weightData)),
+      vocabulary: tokenizer.vocabulary || vocabulary,
+      bpeMerges: tokenizer.bpeMerges || bpeMerges
     };
     const blob = new Blob([JSON.stringify(checkpoint)], {type: "application/json"});
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = "axiom-word-checkpoint.json";
+    link.download = "axiom-transformer-checkpoint.json";
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    status("Word-model checkpoint exported");
+    status("Transformer checkpoint exported");
   } catch (error) {
     status("Checkpoint export failed: " + error.message);
   }
@@ -189,27 +360,26 @@ async function exportCheckpoint() {
 async function importCheckpoint(file) {
   if (!file) return;
   try {
-    status("Loading checkpoint…");
+    status("Loading Transformer checkpoint…");
     const data = JSON.parse(await file.text());
-    if (data.format !== "Axiom word-model checkpoint" || data.version !== 2 ||
-        !Array.isArray(data.vocabulary) || !data.modelTopology ||
-        !Array.isArray(data.weightSpecs) || !Array.isArray(data.weightData)) {
-      throw new Error("This is not a compatible Axiom word-model checkpoint. Train a new model or use a v2 checkpoint.");
+    if (data.format !== "Axiom GPT-style Transformer checkpoint" || data.version !== 3 ||
+        !Array.isArray(data.vocabulary) || !Array.isArray(data.bpeMerges) ||
+        !data.modelTopology || !Array.isArray(data.weightSpecs) || !Array.isArray(data.weightData)) {
+      throw new Error("This is not a compatible Transformer checkpoint. Train Axiom again or use a v3 checkpoint.");
     }
-    const bytes = new Uint8Array(data.weightData);
     const loaded = await tf.loadLayersModel(tf.io.fromMemory({
       modelTopology: data.modelTopology,
       weightSpecs: data.weightSpecs,
-      weightData: bytes.buffer
+      weightData: new Uint8Array(data.weightData).buffer
     }));
     if (model) model.dispose();
     model = loaded;
-    setVocabulary(data.vocabulary);
+    setTokenizer(data.vocabulary, data.bpeMerges);
+    localStorage.setItem(VOCAB_KEY, JSON.stringify({vocabulary, bpeMerges}));
     await model.save("indexeddb://" + MODEL_KEY);
-    localStorage.setItem(VOCAB_KEY, JSON.stringify(vocabulary));
     $("chat-send").disabled = false;
-    status("Word-model checkpoint loaded and saved");
-    addMessage("Checkpoint loaded. The word model is ready to use.", "system");
+    status("Transformer checkpoint loaded and saved");
+    addMessage("Checkpoint loaded. The Transformer is ready to use.", "system");
   } catch (error) {
     status("Checkpoint import failed: " + error.message);
   } finally {
@@ -220,15 +390,16 @@ async function importCheckpoint(file) {
 async function loadSavedModel() {
   try {
     if (!window.tf) return;
-    const savedVocabulary = localStorage.getItem(VOCAB_KEY);
-    if (!savedVocabulary) return;
+    const saved = localStorage.getItem(VOCAB_KEY);
+    if (!saved) return;
+    const tokenizer = JSON.parse(saved);
     const loaded = await tf.loadLayersModel("indexeddb://" + MODEL_KEY);
     model = loaded;
-    setVocabulary(JSON.parse(savedVocabulary));
+    setTokenizer(tokenizer.vocabulary, tokenizer.bpeMerges);
     $("chat-send").disabled = false;
-    status("Saved word model loaded");
+    status("Saved GPT-style Transformer loaded");
   } catch {
-    status("No saved word model on this device · train the new model");
+    status("No saved Transformer on this device · train the new model");
   }
 }
 
@@ -242,10 +413,10 @@ function addMessage(text, role) {
   $("conversation").scrollTop = $("conversation").scrollHeight;
 }
 
-function sampleToken(probabilities, temperature = 0.75, topK = 5) {
+function sampleToken(probabilities, temperature = 0.8, topK = 8) {
   const ranked = probabilities
     .map((probability, id) => ({id, probability: Math.max(probability, 1e-9)}))
-    .filter(item => item.id !== tokenToId.get(PAD))
+    .filter(item => item.id !== tokenToId.get(PAD) && item.id !== tokenToId.get(UNK))
     .sort((a, b) => b.probability - a.probability)
     .slice(0, topK);
   const weights = ranked.map(item => Math.pow(item.probability, 1 / temperature));
@@ -259,14 +430,13 @@ function sampleToken(probabilities, temperature = 0.75, topK = 5) {
 }
 
 async function generate(prompt) {
-  if (!model) throw new Error("Train or load a word model first.");
-  const promptTokens = tokenize(prompt);
-  const context = encodeTokens(promptTokens).slice(-SEQ_LEN);
-  const paddingId = tokenToId.get(EOL) ?? 0;
-  while (context.length < SEQ_LEN) context.unshift(paddingId);
+  if (!model) throw new Error("Train or load the Transformer before chatting.");
+  const context = encodeText(prompt).slice(-SEQ_LEN);
+  const eosId = tokenToId.get(EOS);
+  while (context.length < SEQ_LEN) context.unshift(tokenToId.get(PAD));
 
   const generated = [];
-  for (let step = 0; step < 60; step++) {
+  for (let step = 0; step < 80; step++) {
     const input = tf.tensor2d([context], [1, SEQ_LEN], "int32");
     const output = model.predict(input);
     let values;
@@ -276,9 +446,8 @@ async function generate(prompt) {
       input.dispose();
       output.dispose();
     }
-    const next = sampleToken(values[0][SEQ_LEN - 1], 0.75, 5);
-    if (next === tokenToId.get(EOL)) break;
-    if (next === tokenToId.get(UNK)) continue;
+    const next = sampleToken(values[0][SEQ_LEN - 1], 0.8, 8);
+    if (next === eosId) break;
     generated.push(next);
     context.shift();
     context.push(next);
@@ -292,7 +461,7 @@ async function sendMessage(event) {
   const prompt = field.value.trim();
   if (!prompt || busy) return;
   if (!model) {
-    addMessage("Train Axiom or load a word-model checkpoint before chatting.", "system");
+    addMessage("Train Axiom or load a Transformer checkpoint before chatting.", "system");
     return;
   }
   addMessage(prompt, "user");
@@ -321,7 +490,7 @@ $("training-text-file").addEventListener("change", event => {
   const reader = new FileReader();
   reader.onload = () => {
     $("training-data").value = String(reader.result || "").replace(/^\uFEFF/, "");
-    status(`Loaded ${file.name} · ${$("training-data").value.length.toLocaleString()} characters`);
+    status(\`Loaded \${file.name} · \${$("training-data").value.length.toLocaleString()} characters\`);
     event.target.value = "";
   };
   reader.onerror = () => {
