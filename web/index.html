@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Axiom</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="mark">A</div>
+      <div><h1>Axiom</h1><p>Local neural language model</p></div>
+      <span id="status" class="status">Checking model…</span>
+    </header>
+    <section id="conversation" class="conversation" aria-live="polite">
+      <div class="welcome"><h2>Start a conversation</h2><p>Messages are processed by the Axiom model running locally on this computer.</p></div>
+    </section>
+    <form id="chat-form" class="composer">
+      <textarea id="message" rows="2" placeholder="Message Axiom…" required></textarea>
+      <button id="send" type="submit">Send</button>
+    </form>
+    <footer>Runs locally · No cloud AI connection</footer>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>
