@@ -28,7 +28,7 @@ async function refreshStatus() {
     const response = await fetch(apiUrl("/api/status"));
     if (!response.ok) throw new Error("Status request failed");
     const state = await response.json();
-    statusLabel.textContent = state.ready ? "Model ready" : "Model not trained";
+    statusLabel.textContent = state.ready ? "Model ready · ONNX Runtime" : "Model unavailable";
   } catch {
     statusLabel.textContent = "Backend unavailable";
   }
@@ -44,7 +44,7 @@ form.addEventListener("submit", async (event) => {
   send.textContent = "…";
   try {
     if (!apiBase) {
-      throw new Error("Axiom's Python backend has not been connected yet.");
+      throw new Error("Axiom's ONNX Runtime backend has not been connected yet.");
     }
     const response = await fetch(apiUrl("/api/chat"), {
       method: "POST",
