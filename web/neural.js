@@ -198,15 +198,19 @@ function addMessage(text, role) {
   $("conversation").scrollTop = $("conversation").scrollHeight;
 }
 
-function softmaxSample(probabilities, temperature) {
-  const adjusted = probabilities.map(value => Math.pow(Math.max(value, 1e-9), 1 / temperature));
+function softmaxSample(probabilities, temperature, topK = 5) {
+  const ranked = probabilities
+    .map((probability, id) => ({id, probability: Math.max(probability, 1e-9)}))
+    .sort((a, b) => b.probability - a.probability)
+    .slice(0, topK);
+  const adjusted = ranked.map(item => Math.pow(item.probability, 1 / temperature));
   const total = adjusted.reduce((sum, value) => sum + value, 0);
   let choice = Math.random() * total;
-  for (let i = 0; i < adjusted.length; i++) {
+  for (let i = 0; i < ranked.length; i++) {
     choice -= adjusted[i];
-    if (choice <= 0) return i;
+    if (choice <= 0) return ranked[i].id;
   }
-  return adjusted.length - 1;
+  return ranked[ranked.length - 1].id;
 }
 
 async function generate(prompt) {
@@ -219,9 +223,14 @@ async function generate(prompt) {
   for (let i = 0; i < 240; i++) {
     const input = tf.tensor2d([context], [1, SEQ_LEN], "int32");
     const output = model.predict(input);
-    const values = await output.array();
-    input.dispose(); output.dispose();
-    const next = softmaxSample(values[0][SEQ_LEN - 1], 0.8);
+    let values;
+    try {
+      values = await output.array();
+    } finally {
+      input.dispose();
+      output.dispose();
+    }
+    const next = softmaxSample(values[0][SEQ_LEN - 1], 0.45, 5);
     const char = decode(next);
     result += char;
     context.shift();
