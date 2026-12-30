@@ -515,5 +515,17 @@ async function loadStarterTraining() {
   }
 }
 
+async function wakeNeuralEngine() {
+  try {
+    status("Starting TensorFlow.js…");
+    await tf.ready();
+    status("Neural engine ready · checking local model…");
+    await loadSavedModel();
+    if (!model) status("Neural engine ready · train Axiom to begin");
+  } catch (error) {
+    status("Neural engine failed to start: " + error.message);
+  }
+}
+
 loadStarterTraining();
-loadSavedModel();
+wakeNeuralEngine();
