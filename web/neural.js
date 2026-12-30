@@ -1,12 +1,10 @@
-/* Axiom — small GPT-2-style decoder-only GRU.
+/* Axiom — compact GRU language model.
    Trained from scratch and stored locally in this browser. */
 const SEQ_LEN = 64;
 const MAX_SAMPLES = 3000;
 const MODEL_DIM = 64;
-const NUM_HEADS = 4;
-const NUM_BLOCKS = 2;
-const MODEL_KEY = "axiom-gpt-transformer-v3";
-const VOCAB_KEY = "axiom-gpt-tokenizer-v3";
+const MODEL_KEY = "axiom-gru-language-v4";
+const VOCAB_KEY = "axiom-gru-tokenizer-v4";
 
 const PAD = "<pad>";
 const UNK = "<unk>";
@@ -229,7 +227,7 @@ async function train() {
     await model.save("indexeddb://" + MODEL_KEY);
     localStorage.setItem(VOCAB_KEY, JSON.stringify({vocabulary, bpeMerges}));
     $("chat-send").disabled = false;
-    status("Training complete · GRU GRU saved on this device");
+    status("Training complete · GRU saved on this device");
     addMessage("Training finished. The GRU is ready to chat.", "system");
   } catch (error) {
     status("Training error: " + error.message);
@@ -264,7 +262,7 @@ async function exportCheckpoint() {
     if (!artifacts) throw new Error("Could not serialise the model.");
     const tokenizer = JSON.parse(localStorage.getItem(VOCAB_KEY) || "{}");
     const checkpoint = {
-      format: "Axiom GRU GRU checkpoint",
+      format: "Axiom GRU checkpoint",
       version: 4,
       modelTopology: artifacts.modelTopology,
       weightSpecs: artifacts.weightSpecs,
@@ -290,7 +288,7 @@ async function importCheckpoint(file) {
   try {
     status("Loading GRU checkpoint…");
     const data = JSON.parse(await file.text());
-    if (data.format !== "Axiom GRU GRU checkpoint" || data.version !== 4 ||
+    if (data.format !== "Axiom GRU checkpoint" || data.version !== 4 ||
         !Array.isArray(data.vocabulary) || !Array.isArray(data.bpeMerges) ||
         !data.modelTopology || !Array.isArray(data.weightSpecs) || !Array.isArray(data.weightData)) {
       throw new Error("This is not a compatible GRU checkpoint. Train Axiom again or use a v4 checkpoint.");
@@ -325,9 +323,9 @@ async function loadSavedModel() {
     model = loaded;
     setTokenizer(tokenizer.vocabulary, tokenizer.bpeMerges);
     $("chat-send").disabled = false;
-    status("Saved GRU GRU loaded");
+    status("Saved GRU loaded");
   } catch {
-    status("No saved GRU on this device · train the new model");
+    status("No saved GRU on this device · train the GRU model");
   }
 }
 
