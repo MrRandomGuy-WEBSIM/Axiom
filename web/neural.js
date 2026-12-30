@@ -116,6 +116,8 @@ async function loadSavedModel() {
 }
 
 function addMessage(text, role) {
+  const welcome = $("conversation").querySelector(".welcome");
+  if (welcome) welcome.remove();
   const item = document.createElement("div");
   item.className = "message " + role;
   item.textContent = text;
