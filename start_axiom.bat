@@ -5,7 +5,11 @@ if errorlevel 1 (
     echo Axiom dependencies are missing.
     echo Installing requirements for Python 3.13...
     py -3.13 -m pip install -r requirements.txt
-    if errorlevel 1 pause & exit /b 1
+    if errorlevel 1 (
+        echo Dependency installation failed.
+        pause
+        exit /b 1
+    )
 )
 py -3.13 server.py
 pause
