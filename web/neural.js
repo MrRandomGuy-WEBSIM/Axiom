@@ -236,12 +236,16 @@ async function sendMessage(event) {
   event.preventDefault();
   const field = $("message");
   const prompt = field.value.trim();
-  if (!prompt || busy || !model) return;
+  if (!prompt || busy) return;
+  if (!model) {
+    addMessage("Train Axiom or load a checkpoint before chatting.", "system");
+    return;
+  }
   addMessage(prompt, "user");
   field.value = "";
   $("chat-send").disabled = true;
   try {
-    const reply = await generate(prompt + "\nAxiom:");
+    const reply = await generate("User: " + prompt + "\nAxiom:");
     addMessage(reply, "axiom");
   } catch (error) {
     addMessage(error.message, "system");
