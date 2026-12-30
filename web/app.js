@@ -3,6 +3,11 @@ const input = document.getElementById("message");
 const send = document.getElementById("send");
 const conversation = document.getElementById("conversation");
 const statusLabel = document.getElementById("status");
+const apiBase = (window.AXIOM_API_BASE_URL || "").replace(/\/$/, "");
+
+function apiUrl(path) {
+  return apiBase + path;
+}
 
 function addMessage(text, role) {
   const welcome = conversation.querySelector(".welcome");
@@ -15,12 +20,17 @@ function addMessage(text, role) {
 }
 
 async function refreshStatus() {
+  if (!apiBase) {
+    statusLabel.textContent = "Backend not connected";
+    return;
+  }
   try {
-    const response = await fetch("/api/status");
+    const response = await fetch(apiUrl("/api/status"));
+    if (!response.ok) throw new Error("Status request failed");
     const state = await response.json();
-    statusLabel.textContent = state.ready ? "Checkpoint found" : "Not trained yet";
+    statusLabel.textContent = state.ready ? "Model ready" : "Model not trained";
   } catch {
-    statusLabel.textContent = "Server unavailable";
+    statusLabel.textContent = "Backend unavailable";
   }
 }
 
@@ -33,7 +43,10 @@ form.addEventListener("submit", async (event) => {
   send.disabled = true;
   send.textContent = "…";
   try {
-    const response = await fetch("/api/chat", {
+    if (!apiBase) {
+      throw new Error("Axiom's Python backend has not been connected yet.");
+    }
+    const response = await fetch(apiUrl("/api/chat"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message })
