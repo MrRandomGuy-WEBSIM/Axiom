@@ -48,7 +48,6 @@ def main() -> None:
         },
         opset_version=17,
         do_constant_folding=True,
-        dynamo=False,
     )
     print(f"Exported ONNX model to: {args.output}")
     print(f"Context length: {config['context_length']}")
