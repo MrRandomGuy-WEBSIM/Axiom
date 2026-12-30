@@ -328,3 +328,35 @@ footer {
     width: 100%;
   }
 }
+
+
+.checkpoint-controls {
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.secondary-button {
+  background: #303b4e;
+  border: 1px solid #46546b;
+  font-size: 13px;
+}
+
+.secondary-button:hover:not(:disabled) {
+  background: #3c4a61;
+}
+
+.training-download {
+  color: #a9c8ff;
+  font-size: 13px;
+  text-decoration: underline;
+  margin-left: auto;
+}
+
+@media (max-width: 600px) {
+  .checkpoint-controls > button,
+  .training-download {
+    flex: 1 1 100%;
+    margin-left: 0;
+    text-align: center;
+  }
+}
