@@ -197,8 +197,9 @@ async function train() {
   let tensors = null;
 
   try {
+    await tf.setBackend("cpu");
     await tf.ready();
-    status("Building Axiom's subword vocabulary…");
+    status("Building Axiom's subword vocabulary · CPU backend…");
     await tf.nextFrame();
     const learned = trainBpe(text);
     setTokenizer(learned.vocabulary, learned.merges);
@@ -443,9 +444,10 @@ async function loadStarterTraining() {
 
 async function wakeNeuralEngine() {
   try {
-    status("Starting TensorFlow.js…");
+    status("Starting TensorFlow.js CPU backend…");
+    await tf.setBackend("cpu");
     await tf.ready();
-    status("Neural engine ready · checking local model…");
+    status("Neural engine ready · CPU backend · checking local model…");
     await loadSavedModel();
     if (!model) status("Neural engine ready · train Axiom to begin");
   } catch (error) {
