@@ -172,7 +172,7 @@ function makeTrainingTensors(text) {
   }
   return {
     xs: tf.tensor2d(xs, [count, SEQ_LEN], "int32"),
-    ys: tf.tensor3d(ys, [count, SEQ_LEN, 1], "int32"),
+    ys: tf.tensor3d(ys, [count, SEQ_LEN, 1], "float32"),
     count,
     tokenCount: ids.length
   };
